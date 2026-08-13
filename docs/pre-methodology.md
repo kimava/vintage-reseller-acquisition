@@ -542,3 +542,30 @@ Seller account type and feedback metrics remain supporting signals only.
 **Reason**
 
 The revised approach better reflects the actual commercial question: identifying sellers worth prioritising for marketplace acquisition, rather than simply identifying relevant vintage listings.
+
+### Change 002 — Y2K Product Query Refinement
+
+**Original assumption**
+
+`Y2K corset` was expected to provide a useful product-led discovery query for Y2K womenswear sellers.
+
+**Observed issue**
+
+The initial smoke test returned only 50% relevant listings. A large share of noise came from modern products using "Y2K" as an aesthetic or marketing keyword rather than representing genuine vintage inventory.
+
+**Experiment**
+
+Two alternative queries were tested using 20 results each:
+
+- `vintage Y2K corset`: 85% relevant rate, 85% seller yield
+- `2000s vintage corset`: 100% relevant rate, 75% seller yield
+
+The original `Y2K corset` query produced a 50% relevant rate and 90% seller yield.
+
+**Revised decision**
+
+`vintage Y2K corset` was selected as the active query.
+
+**Reason**
+
+It provided the strongest balance between discovery precision and seller breadth, improving relevance substantially while retaining most of the original seller yield.
