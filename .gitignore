@@ -1,0 +1,12 @@
+.env
+.venv/
+
+# Collected marketplace data
+data/raw/
+data/manual_review/
+
+# Generated analysis outputs
+data/processed/
+
+# Personal note
+docs/deliverables.md
