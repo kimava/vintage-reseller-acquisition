@@ -256,6 +256,8 @@ External public enrichment may later include:
 
 External enrichment is performed only for higher-priority sellers rather than for every discovered seller.
 
+283 candidate sellers were selected for enrichment. Target-category inventory was successfully retrieved for 275 sellers, producing 11,492 listing observations; 197 sellers reached the 50-listing sample cap, while 8 returned no active listings within the target category.
+
 ---
 
 ## 12. Seller Qualification

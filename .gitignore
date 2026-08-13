@@ -4,9 +4,11 @@
 # Collected marketplace data
 data/raw/
 data/manual_review/
+data/cache/
 
 # Generated analysis outputs
 data/processed/
 
 # Personal note
 docs/deliverables.md
+
