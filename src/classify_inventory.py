@@ -21,7 +21,7 @@ DEFAULT_OUTPUT = (
     / "inventory_classified_rules.csv"
 )
 
-RULE_VERSION = "rules_v1"
+RULE_VERSION = "rules_v3"
 
 
 # --------------------------------------------------
@@ -29,8 +29,9 @@ RULE_VERSION = "rules_v1"
 # --------------------------------------------------
 
 STYLE_PATTERN = re.compile(
-    r"\b(?:y2k|90s|00s|retro|vintage|archive)"
-    r"[\s-]*(?:style|inspired|look|aesthetic)\b",
+    r"\b(?:y2k|90s|90's|00s|00's|retro|vintage|archive)\b"
+    r"(?:\W+\w+){0,2}\W+"
+    r"\b(?:style|styled|inspired|look|aesthetic)\b",
     re.I,
 )
 
@@ -40,7 +41,7 @@ ARCHIVE_PATTERN = re.compile(
 )
 
 VINTAGE_PATTERN = re.compile(
-    r"\bvintage\b",
+    r"\b(?:vintage|vtg)\b",
     re.I,
 )
 
@@ -49,35 +50,44 @@ RETRO_PATTERN = re.compile(
     re.I,
 )
 
-ERA_90S = re.compile(
-    r"\b(?:90s|90's|1990s|1990's)\b",
-    re.I,
-)
-
-ERA_2000S = re.compile(
-    r"\b(?:00s|00's|2000s|2000's|noughties)\b",
-    re.I,
-)
-
-ERA_Y2K = re.compile(
+Y2K_PATTERN = re.compile(
     r"\by2k\b",
     re.I,
 )
 
-ERA_2010S = re.compile(
-    r"\b(?:2010s|2010's)\b",
+ERA_PRE90 = re.compile(
+    r"\b(?:"
+    r"50s|60s|70s|80s|"
+    r"1950s|1960s|1970s|1980s|"
+    r"19[5-8]\d"
+    r")\b",
     re.I,
 )
 
-ERA_PRE90 = re.compile(
-    r"\b(?:50s|60s|70s|80s|"
-    r"1950s|1960s|1970s|1980s)\b",
+ERA_90S = re.compile(
+    r"\b(?:"
+    r"90s|90's|1990s|1990's|"
+    r"199\d(?:-\d{2})?"
+    r")\b",
+    re.I,
+)
+
+ERA_2000S = re.compile(
+    r"\b(?:"
+    r"00s|00's|2000s|2000's|noughties|"
+    r"200\d(?:-\d{2})?"
+    r")\b",
+    re.I,
+)
+
+MODERN_YEAR = re.compile(
+    r"\b(?:201\d|202\d)\b",
     re.I,
 )
 
 
 # --------------------------------------------------
-# Brand dictionary
+# Brands
 # --------------------------------------------------
 
 BRANDS = {
@@ -133,19 +143,26 @@ SNEAKER_BRANDS = {
 def text_value(value):
     if pd.isna(value):
         return ""
+
     return str(value).strip()
 
 
-def combined_text(row):
-    return " ".join([
-        text_value(row.get("title")),
-        text_value(row.get("short_description")),
-        text_value(row.get("category_path")),
-    ])
+def is_new_condition(condition):
+    condition = condition.lower()
+
+    return any(
+        phrase in condition
+        for phrase in [
+            "new with tags",
+            "new without tags",
+            "new with box",
+            "new without box",
+        ]
+    )
 
 
-def extract_brand(text):
-    lower = text.lower()
+def extract_brand(title):
+    lower = title.lower()
 
     for brand, aliases in BRANDS.items():
         for alias in aliases:
@@ -159,96 +176,183 @@ def extract_brand(text):
 # Vintage classification
 # --------------------------------------------------
 
-def classify_vintage(text, condition):
+def classify_vintage(
+    title,
+    condition,
+):
+    """
+    Vintage semantics use TITLE ONLY.
+
+    short_description is deliberately excluded
+    because pilot validation showed that description
+    text could introduce unrelated vintage signals.
+    """
+
     style_match = bool(
-        STYLE_PATTERN.search(text)
+        STYLE_PATTERN.search(title)
     )
 
-    # Remove phrases such as "vintage inspired"
-    # before checking genuine vintage evidence.
-    semantic_text = STYLE_PATTERN.sub(
+    # Remove aesthetic-only phrases before
+    # evaluating actual age evidence.
+    semantic_title = STYLE_PATTERN.sub(
         " ",
-        text,
+        title,
     )
 
     archive = bool(
         ARCHIVE_PATTERN.search(
-            semantic_text
+            semantic_title
         )
     )
 
     explicit_vintage = bool(
         VINTAGE_PATTERN.search(
-            semantic_text
+            semantic_title
         )
     )
 
-    has_numeric_era = any([
-        ERA_PRE90.search(semantic_text),
-        ERA_90S.search(semantic_text),
-        ERA_2000S.search(semantic_text),
-        ERA_2010S.search(semantic_text),
-    ])
+    pre90 = bool(
+        ERA_PRE90.search(
+            semantic_title
+        )
+    )
 
-    has_y2k = bool(
-        ERA_Y2K.search(
-            semantic_text
+    era90 = bool(
+        ERA_90S.search(
+            semantic_title
+        )
+    )
+
+    era2000 = bool(
+        ERA_2000S.search(
+            semantic_title
+        )
+    )
+
+    y2k = bool(
+        Y2K_PATTERN.search(
+            semantic_title
         )
     )
 
     retro = bool(
         RETRO_PATTERN.search(
-            semantic_text
+            semantic_title
         )
     )
 
+    modern_year = bool(
+        MODERN_YEAR.search(
+            semantic_title
+        )
+    )
+
+    old_era_evidence = (
+        pre90
+        or era90
+        or era2000
+    )
+
+    is_new = is_new_condition(
+        condition
+    )
+
+    # ----------------------------------------------
+    # Strong modern / marketing conflicts
+    # ----------------------------------------------
+
+    # Example:
+    # "VTG 2023 Nike..."
+    #
+    # Keep the vintage signal visible, but do not
+    # classify the item itself as vintage.
+    modern_year_conflict = (
+        modern_year
+        and explicit_vintage
+        and not old_era_evidence
+        and not archive
+    )
+
+    if modern_year_conflict:
+        return (
+            "not_relevant",
+            "explicit_vintage",
+            True,
+            style_match,
+            True,
+        )
+
+    # New products using Y2K / retro / vintage
+    # marketing without actual old-era evidence.
+    #
+    # Examples:
+    # Y2K Gothic Vintage ... + New with tags
+    # Retro Lifestyle Trainers + New with box
+    new_marketing_conflict = (
+        is_new
+        and not archive
+        and not old_era_evidence
+        and (
+            style_match
+            or y2k
+            or retro
+            or explicit_vintage
+        )
+    )
+
+    if new_marketing_conflict:
+        return (
+            "not_relevant",
+            "style_only",
+            True,
+            True,
+            False,
+        )
+
+    # ----------------------------------------------
+    # Normal classification
+    # ----------------------------------------------
+
     if archive:
-        signal = "archive_or_deadstock"
         relevance = "relevant"
+        signal = "archive_or_deadstock"
 
     elif explicit_vintage:
+        relevance = "relevant"
         signal = "explicit_vintage"
+
+    elif old_era_evidence:
         relevance = "relevant"
-
-    elif has_numeric_era:
         signal = "era_specific"
-        relevance = "relevant"
-
-    elif has_y2k:
-        signal = "era_specific"
-        relevance = "borderline"
-
-    elif retro:
-        signal = "retro_unspecified"
-        relevance = "borderline"
 
     elif style_match:
-        signal = "style_only"
         relevance = "borderline"
+        signal = "style_only"
+
+    elif y2k:
+        relevance = "borderline"
+        signal = "era_specific"
+
+    elif retro:
+        relevance = "borderline"
+        signal = "retro_unspecified"
 
     else:
-        signal = "none"
         relevance = "not_relevant"
-
-    condition_lower = condition.lower()
-
-    is_new = (
-        "new with tags" in condition_lower
-        or "new without tags" in condition_lower
-        or "new with box" in condition_lower
-        or "new without box" in condition_lower
-    )
+        signal = "none"
 
     condition_conflict = (
         is_new
         and relevance == "relevant"
-        and not archive
+        and signal != "archive_or_deadstock"
     )
 
     return (
         relevance,
         signal,
         condition_conflict,
+        style_match,
+        False,
     )
 
 
@@ -256,45 +360,71 @@ def classify_vintage(text, condition):
 # Era
 # --------------------------------------------------
 
-def classify_era(text):
+def classify_era(title):
+    """
+    Era also uses title only.
+
+    Style phrases such as "Y2K style" are removed
+    before era detection.
+    """
+
     clean = STYLE_PATTERN.sub(
         " ",
-        text,
+        title,
     )
 
     matches = []
 
     if ERA_PRE90.search(clean):
-        matches.append("pre_1990s")
+        matches.append(
+            "pre_1990s"
+        )
 
     if ERA_90S.search(clean):
-        matches.append("1990s")
+        matches.append(
+            "1990s"
+        )
 
     if ERA_2000S.search(clean):
-        matches.append("2000s")
+        matches.append(
+            "2000s"
+        )
 
-    if ERA_2010S.search(clean):
-        matches.append("2010s_plus")
+    if MODERN_YEAR.search(clean):
+        matches.append(
+            "2010s_plus"
+        )
 
-    # Y2K alone can support 2000s,
-    # unless it was only part of "Y2K style".
+    # Y2K alone can support a 2000s signal,
+    # but not if it was removed as "Y2K style".
     if (
-        ERA_Y2K.search(clean)
+        Y2K_PATTERN.search(clean)
         and "2000s" not in matches
     ):
-        matches.append("2000s")
+        matches.append(
+            "2000s"
+        )
 
-    unique_matches = list(
+    matches = list(
         dict.fromkeys(matches)
     )
 
-    if len(unique_matches) == 1:
-        return unique_matches[0], False
+    if len(matches) == 1:
+        return (
+            matches[0],
+            False,
+        )
 
-    if len(unique_matches) > 1:
-        return "unknown", True
+    if len(matches) > 1:
+        return (
+            "unknown",
+            True,
+        )
 
-    return "unknown", False
+    return (
+        "unknown",
+        False,
+    )
 
 
 # --------------------------------------------------
@@ -305,64 +435,241 @@ def classify_product_type(
     title,
     category,
 ):
-    text = (
-        f"{title} {category}"
-    ).lower()
+    """
+    Product type is descriptive only.
 
-    rules = [
-        ("trainers",
-         r"\b(?:trainers?|sneakers?)\b"),
+    Prefer the eBay leaf category.
+    Fall back to title keywords where needed.
+    """
 
-        ("other_footwear",
-         r"\b(?:boots?|sandals?|heels?|loafers?|shoes?)\b"),
+    category_lower = (
+        category.lower()
+    )
 
-        ("bag",
-         r"\b(?:handbag|shoulder bag|tote|bag|purse)\b"),
+    title_lower = (
+        title.lower()
+    )
 
-        ("jewellery",
-         r"\b(?:necklace|bracelet|earrings?|ring|jewellery)\b"),
+    # eBay category_path is leaf-first.
+    leaf_category = (
+        category_lower
+        .split(">")[0]
+        .strip()
+    )
 
-        ("jeans",
-         r"\bjeans?\b"),
+    # ----------------------------------------------
+    # Leaf category mapping
+    # ----------------------------------------------
 
-        ("trousers",
-         r"\b(?:trousers?|pants|track pants)\b"),
-
-        ("shorts",
-         r"\bshorts?\b"),
-
-        ("skirt",
-         r"\bskirts?\b"),
-
-        ("dress",
-         r"\bdresses?\b"),
-
-        ("outerwear",
-         r"\b(?:jacket|coat|windbreaker|blazer|waistcoat)\b"),
-
-        ("hoodie_sweatshirt",
-         r"\b(?:hoodie|sweatshirt)\b"),
-
-        ("jumper_cardigan",
-         r"\b(?:jumper|sweater|cardigan)\b"),
-
-        ("shirt",
-         r"\b(?:shirt|t-shirt|tshirt|tee|jersey)\b"),
-
-        ("top",
-         r"\b(?:top|cami|camisole|corset|tank)\b"),
-
-        ("accessory",
-         r"\b(?:belt|hat|cap|scarf|sunglasses|glasses)\b"),
-
-        ("sportswear",
-         r"\b(?:sportswear|activewear|tracksuit)\b"),
+    category_rules = [
+        (
+            "trainers",
+            [
+                "trainers",
+                "sneakers",
+            ],
+        ),
+        (
+            "other_footwear",
+            [
+                "boots",
+                "sandals",
+                "heels",
+                "loafers",
+                "shoes",
+            ],
+        ),
+        (
+            "jeans",
+            ["jeans"],
+        ),
+        (
+            "trousers",
+            [
+                "trousers",
+                "activewear trousers",
+            ],
+        ),
+        (
+            "shorts",
+            ["shorts"],
+        ),
+        (
+            "skirt",
+            ["skirts"],
+        ),
+        (
+            "dress",
+            ["dresses"],
+        ),
+        (
+            "outerwear",
+            [
+                "coats",
+                "jackets",
+                "waistcoats",
+                "blazers",
+            ],
+        ),
+        (
+            "hoodie_sweatshirt",
+            [
+                "hoodies",
+                "sweatshirts",
+            ],
+        ),
+        (
+            "jumper_cardigan",
+            [
+                "jumpers",
+                "cardigans",
+                "sweaters",
+            ],
+        ),
+        (
+            "shirt",
+            [
+                "shirts",
+                "t-shirts",
+                "jerseys",
+            ],
+        ),
+        (
+            "top",
+            [
+                "tops",
+                "blouses",
+            ],
+        ),
+        (
+            "bag",
+            [
+                "bags",
+                "handbags",
+                "purses",
+            ],
+        ),
+        (
+            "jewellery",
+            [
+                "jewellery",
+                "necklaces",
+                "bracelets",
+                "earrings",
+                "rings",
+            ],
+        ),
+        (
+            "accessory",
+            [
+                "accessories",
+                "belts",
+                "scarves",
+                "sunglasses",
+                "hats",
+                "caps",
+            ],
+        ),
+        (
+            "sportswear",
+            [
+                "activewear",
+                "sportswear",
+            ],
+        ),
     ]
 
-    for product_type, pattern in rules:
+    for product_type, terms in category_rules:
+        if any(
+            term in leaf_category
+            for term in terms
+        ):
+            return product_type
+
+    # ----------------------------------------------
+    # Title fallback
+    # ----------------------------------------------
+
+    title_rules = [
+        (
+            "trainers",
+            r"\b(?:trainers?|sneakers?)\b",
+        ),
+        (
+            "other_footwear",
+            r"\b(?:boots?|sandals?|heels?|"
+            r"loafers?|shoes?)\b",
+        ),
+        (
+            "bag",
+            r"\b(?:handbag|shoulder bag|"
+            r"tote|bag|purse)\b",
+        ),
+        (
+            "jewellery",
+            r"\b(?:necklace|bracelet|"
+            r"earrings?|ring|jewellery)\b",
+        ),
+        (
+            "jeans",
+            r"\bjeans?\b",
+        ),
+        (
+            "trousers",
+            r"\b(?:trousers?|pants|"
+            r"track pants)\b",
+        ),
+        (
+            "shorts",
+            r"\bshorts?\b",
+        ),
+        (
+            "skirt",
+            r"\bskirts?\b",
+        ),
+        (
+            "dress",
+            r"\bdresses?\b",
+        ),
+        (
+            "outerwear",
+            r"\b(?:jacket|coat|windbreaker|"
+            r"blazer|waistcoat|bomber)\b",
+        ),
+        (
+            "hoodie_sweatshirt",
+            r"\b(?:hoodie|sweatshirt)\b",
+        ),
+        (
+            "jumper_cardigan",
+            r"\b(?:jumper|sweater|cardigan)\b",
+        ),
+        (
+            "shirt",
+            r"\b(?:shirt|t-shirt|tshirt|"
+            r"tee|jersey|polo)\b",
+        ),
+        (
+            "top",
+            r"\b(?:top|cami|camisole|"
+            r"corset|tank|blouse)\b",
+        ),
+        (
+            "accessory",
+            r"\b(?:belt|hat|cap|scarf|"
+            r"sunglasses|glasses)\b",
+        ),
+        (
+            "sportswear",
+            r"\b(?:sportswear|activewear|"
+            r"tracksuit)\b",
+        ),
+    ]
+
+    for product_type, pattern in title_rules:
         if re.search(
             pattern,
-            text,
+            title_lower,
             flags=re.I,
         ):
             return product_type
@@ -371,25 +678,33 @@ def classify_product_type(
 
 
 # --------------------------------------------------
-# Cohorts
+# Cohort classification
 # --------------------------------------------------
 
 def classify_cohorts(
-    text,
+    title,
     category,
     product_type,
     brand,
     vintage_relevance,
 ):
-    lower = text.lower()
-    category_lower = category.lower()
+    lower = title.lower()
+    category_lower = (
+        category.lower()
+    )
+
+    # ----------------------------------------------
+    # Y2K
+    # ----------------------------------------------
 
     y2k_signal = bool(
         re.search(
-            r"\b(?:y2k|00s|2000s|2000's|"
-            r"low[- ]rise|superlow|babydoll|"
-            r"corset|cami|camisole|halter|"
-            r"tube top)\b",
+            r"\b(?:"
+            r"y2k|00s|2000s|2000's|"
+            r"low[- ]rise|superlow|"
+            r"babydoll|corset|cami|"
+            r"camisole|halter|tube top"
+            r")\b",
             lower,
             flags=re.I,
         )
@@ -399,6 +714,7 @@ def classify_cohorts(
         "women" in category_lower
         or "womens" in lower
         or "women's" in lower
+        or "women’s" in lower
     )
 
     y2k_accessory = (
@@ -420,12 +736,18 @@ def classify_cohorts(
         )
     )
 
+    # ----------------------------------------------
+    # Sports / streetwear
+    # ----------------------------------------------
+
     sports_signal = bool(
         re.search(
-            r"\b(?:track jacket|tracksuit|"
+            r"\b(?:"
+            r"track jacket|tracksuit|"
             r"football shirt|football jersey|"
             r"sports jersey|windbreaker|"
-            r"sportswear|streetwear)\b",
+            r"sportswear|streetwear"
+            r")\b",
             lower,
             flags=re.I,
         )
@@ -443,7 +765,8 @@ def classify_cohorts(
             "Kappa",
             "Champion",
         }
-        and vintage_relevance != "not_relevant"
+        and vintage_relevance
+        != "not_relevant"
         and product_type
         in {
             "outerwear",
@@ -459,11 +782,17 @@ def classify_cohorts(
         or vintage_sports_brand
     )
 
+    # ----------------------------------------------
+    # Sneakers
+    # ----------------------------------------------
+
     sneaker_model = bool(
         re.search(
-            r"\b(?:air max|dunk|samba|"
+            r"\b(?:"
+            r"air max|dunk|samba|"
             r"spezial|gazelle|air force|"
-            r"new balance|asics)\b",
+            r"gel-kayano|new balance|asics"
+            r")\b",
             lower,
             flags=re.I,
         )
@@ -487,50 +816,59 @@ def classify_cohorts(
 
 
 # --------------------------------------------------
-# Confidence + review
+# Confidence
 # --------------------------------------------------
 
 def classify_confidence(
-    vintage_relevance,
-    vintage_signal,
-    product_type,
+    relevance,
+    signal,
     condition_conflict,
     era_conflict,
+    style_match,
+    modern_year_conflict,
 ):
     if era_conflict:
         return "low"
 
+    if modern_year_conflict:
+        return "medium"
+
     if condition_conflict:
         return "medium"
 
-    if vintage_signal in {
-        "style_only",
-        "retro_unspecified",
-    }:
+    if style_match:
         return "medium"
 
-    if (
-        vintage_relevance
-        == "borderline"
-    ):
+    if relevance == "borderline":
         return "medium"
 
-    if product_type == "other":
+    if signal == "retro_unspecified":
         return "medium"
 
     return "high"
 
+
+# --------------------------------------------------
+# Reason
+# --------------------------------------------------
 
 def build_reason(
     relevance,
     signal,
     era,
     condition_conflict,
+    modern_year_conflict,
 ):
+    if modern_year_conflict:
+        return (
+            "Vintage wording conflicts with "
+            "an explicitly modern year."
+        )
+
     if condition_conflict:
         return (
-            "Vintage evidence conflicts with "
-            "a new-item condition; review recommended."
+            "Vintage-style evidence conflicts "
+            "with a new-item condition."
         )
 
     if signal == "archive_or_deadstock":
@@ -557,7 +895,8 @@ def build_reason(
 
     if signal == "retro_unspecified":
         return (
-            "Retro is stated but actual age is unclear."
+            "Retro is stated but actual age "
+            "is unclear."
         )
 
     if signal == "style_only":
@@ -580,10 +919,6 @@ def classify_row(row):
         row.get("title")
     )
 
-    description = text_value(
-        row.get("short_description")
-    )
-
     category = text_value(
         row.get("category_path")
     )
@@ -592,18 +927,14 @@ def classify_row(row):
         row.get("condition")
     )
 
-    text = " ".join([
-        title,
-        description,
-        category,
-    ])
-
-    brand = extract_brand(text)
+    brand = extract_brand(
+        title
+    )
 
     product_type = (
         classify_product_type(
-            title,
-            category,
+            title=title,
+            category=category,
         )
     )
 
@@ -611,13 +942,18 @@ def classify_row(row):
         relevance,
         signal,
         condition_conflict,
+        style_match,
+        modern_year_conflict,
     ) = classify_vintage(
-        text,
-        condition,
+        title=title,
+        condition=condition,
     )
 
-    era, era_conflict = (
-        classify_era(text)
+    (
+        era,
+        era_conflict,
+    ) = classify_era(
+        title
     )
 
     (
@@ -625,7 +961,7 @@ def classify_row(row):
         cohort_sports,
         cohort_sneakers,
     ) = classify_cohorts(
-        text=text,
+        title=title,
         category=category,
         product_type=product_type,
         brand=brand,
@@ -634,20 +970,31 @@ def classify_row(row):
 
     confidence = (
         classify_confidence(
-            vintage_relevance=relevance,
-            vintage_signal=signal,
-            product_type=product_type,
-            condition_conflict=condition_conflict,
-            era_conflict=era_conflict,
+            relevance=relevance,
+            signal=signal,
+            condition_conflict=(
+                condition_conflict
+            ),
+            era_conflict=(
+                era_conflict
+            ),
+            style_match=(
+                style_match
+            ),
+            modern_year_conflict=(
+                modern_year_conflict
+            ),
         )
     )
 
-    needs_review = (
-        relevance == "borderline"
-        or condition_conflict
-        or era_conflict
-        or confidence == "low"
-    )
+    needs_review = any([
+        relevance == "borderline",
+        condition_conflict,
+        era_conflict,
+        style_match,
+        modern_year_conflict,
+        confidence == "low",
+    ])
 
     reason = build_reason(
         relevance=relevance,
@@ -655,6 +1002,9 @@ def classify_row(row):
         era=era,
         condition_conflict=(
             condition_conflict
+        ),
+        modern_year_conflict=(
+            modern_year_conflict
         ),
     )
 
@@ -706,18 +1056,27 @@ def main():
 
     parser.add_argument(
         "--input",
-        default=str(DEFAULT_INPUT),
+        default=str(
+            DEFAULT_INPUT
+        ),
     )
 
     parser.add_argument(
         "--output",
-        default=str(DEFAULT_OUTPUT),
+        default=str(
+            DEFAULT_OUTPUT
+        ),
     )
 
     args = parser.parse_args()
 
-    input_file = Path(args.input)
-    output_file = Path(args.output)
+    input_file = Path(
+        args.input
+    )
+
+    output_file = Path(
+        args.output
+    )
 
     if not input_file.is_absolute():
         input_file = (
@@ -749,13 +1108,17 @@ def main():
 
     if missing:
         raise ValueError(
-            f"Missing required columns: "
+            "Missing required columns: "
             f"{sorted(missing)}"
         )
 
     print("\n------------------------------")
     print("Rule-based classification")
     print("------------------------------")
+
+    print(
+        f"Rule version: {RULE_VERSION}"
+    )
 
     print(
         f"Listings: {len(df)}"
@@ -768,8 +1131,12 @@ def main():
 
     classified = pd.concat(
         [
-            df.reset_index(drop=True),
-            results.reset_index(drop=True),
+            df.reset_index(
+                drop=True
+            ),
+            results.reset_index(
+                drop=True
+            ),
         ],
         axis=1,
     )
@@ -814,14 +1181,20 @@ def main():
         ].sum()
     )
 
+    review_rate = (
+        review_count
+        / len(classified)
+        * 100
+        if len(classified)
+        else 0
+    )
+
     print(
         f"\nNeeds manual review: "
         f"{review_count} "
-        f"({review_count / len(classified) * 100:.1f}%)"
+        f"({review_rate:.1f}%)"
     )
 
-    # If this is the human-labelled pilot,
-    # report how many gold labels are present.
     if (
         "human_vintage_relevance"
         in classified.columns
